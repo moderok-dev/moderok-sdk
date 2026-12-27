@@ -152,4 +152,43 @@ describe("sendPayload", () => {
     expect(parsed.events).toHaveLength(1);
     expect(parsed.events[0].name).toBe("test_event");
   });
+
+  describe("rejected events", () => {
+    async function freshSend(status: number, times = 1) {
+      vi.resetModules();
+      const { sendPayload: send } = await import("../transport");
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      nextStatus = status;
+      for (let i = 0; i < times; i += 1) {
+        await send("https://api.moderok.dev/v1/events", makePayload(), false);
+      }
+      const messages = error.mock.calls.map((call) => String(call[0]));
+      error.mockRestore();
+      return messages;
+    }
+
+    it("says the app key is unknown on 401, without debug, and only once", async () => {
+      const messages = await freshSend(401, 3);
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain("Unknown appKey");
+    });
+
+    it("prints the status of any other rejection", async () => {
+      expect((await freshSend(400))[0]).toContain("(400)");
+    });
+
+    it.each([202, 429, 503])("stays quiet on %i", async (status) => {
+      expect(await freshSend(status)).toEqual([]);
+    });
+  });
+
+  it("asks for keepalive only while the body is under the browser's limit", async () => {
+    const payload = makePayload();
+    await sendPayload("https://api.moderok.dev/v1/events", payload, false);
+    payload.events[0].properties = { text: "語".repeat(25_000) };
+    await sendPayload("https://api.moderok.dev/v1/events", payload, false);
+
+    const flags = vi.mocked(globalThis.fetch).mock.calls.map(([, init]) => init?.keepalive);
+    expect(flags).toEqual([true, false]);
+  });
 });

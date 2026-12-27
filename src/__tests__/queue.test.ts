@@ -227,4 +227,76 @@ describe("EventQueue flush behavior", () => {
     expect(queue.size).toBe(0);
     expect(fetchCalls).toBe(1);
   });
+
+  describe("flushOnExit", () => {
+    const originalFetch = globalThis.fetch;
+    let persistedEvents: ModEvent[] = [];
+    const capturePersist = async (events: ModEvent[]) => {
+      persistedEvents = events;
+    };
+    const sentNames = () =>
+      vi
+        .mocked(globalThis.fetch)
+        .mock.calls.map(([, init]) =>
+          (JSON.parse(String(init?.body)).events as ModEvent[]).map((event) => event.name),
+        );
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+      vi.unstubAllGlobals();
+    });
+
+    it("sends what is queued and leaves nothing to recover", () => {
+      globalThis.fetch = vi.fn(async () => new Response(null, { status: 202 })) as typeof fetch;
+      const queue = new EventQueue("mk_test", "http://localhost", 20, 0, false, capturePersist);
+      queue.enqueue(makeEvent({ name: "clicked" }));
+
+      queue.flushOnExit();
+
+      expect(sentNames()).toEqual([["clicked"]]);
+      expect(queue.size).toBe(0);
+      expect(persistedEvents).toEqual([]);
+    });
+
+    it("does not send again what a request already carries", async () => {
+      const answers: Array<(response: Response) => void> = [];
+      globalThis.fetch = vi.fn(() => new Promise<Response>((resolve) => answers.push(resolve))) as typeof fetch;
+      const queue = new EventQueue("mk_test", "http://localhost", 20, 0, false, capturePersist);
+      queue.enqueue(makeEvent({ name: "first" }));
+      const flushing = queue.flush();
+      queue.enqueue(makeEvent({ name: "second" }));
+
+      queue.flushOnExit();
+      expect(sentNames()).toEqual([["first"], ["second"]]);
+
+      answers[0](new Response(null, { status: 202 }));
+      await flushing;
+      expect(queue.size).toBe(0);
+    });
+
+    it("saves the events instead while offline or held back after a failure", async () => {
+      globalThis.fetch = vi.fn(async () => new Response(null, { status: 503 })) as typeof fetch;
+      const queue = new EventQueue("mk_test", "http://localhost", 20, 0, false, capturePersist);
+      queue.enqueue(makeEvent({ name: "held" }));
+      await queue.flush();
+      queue.flushOnExit();
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+      expect(persistedEvents.map((event) => event.name)).toEqual(["held"]);
+
+      vi.stubGlobal("navigator", { onLine: false });
+      const offline = new EventQueue("mk_test", "http://localhost", 20, 0, false, capturePersist);
+      offline.enqueue(makeEvent({ name: "offline" }));
+      offline.flushOnExit();
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+      expect(persistedEvents.map((event) => event.name)).toEqual(["offline"]);
+    });
+
+    it("does nothing with an empty queue", () => {
+      globalThis.fetch = vi.fn() as typeof fetch;
+      const persist = vi.fn(async () => {});
+      new EventQueue("mk_test", "http://localhost", 20, 0, false, persist).flushOnExit();
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+      expect(persist).not.toHaveBeenCalled();
+    });
+  });
 });

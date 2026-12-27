@@ -29,6 +29,7 @@ function capQueue(events: ModEvent[], debug: boolean): void {
 
 export class EventQueue {
   private queue: ModEvent[] = [];
+  private inFlight = 0;
   private flushPromise: Promise<void> | null = null;
   private flushTimer: ReturnType<typeof setInterval> | null = null;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -99,6 +100,22 @@ export class EventQueue {
     return this.flushPromise;
   }
 
+  /**
+   * The popup or page is closing: send what no request carries yet, now. The
+   * request is keepalive, so it outlives the page. Offline, or while a retry is
+   * being held back, the events are saved for the next context to recover.
+   */
+  flushOnExit(): void {
+    const rest = this.queue.slice(this.inFlight);
+    if (!rest.length) return;
+
+    if (globalThis.navigator?.onLine !== false && Date.now() >= this.retryBlockedUntil) {
+      this.queue = this.queue.slice(0, this.inFlight);
+      void sendPayload(this.endpoint, { appKey: this.appKey, events: rest, sentAt: Date.now() }, this.debug);
+    }
+    void this.persistQueue(this.snapshot());
+  }
+
   async shutdown(): Promise<void> {
     if (this.flushTimer) clearInterval(this.flushTimer);
     this.flushTimer = null;
@@ -122,11 +139,13 @@ export class EventQueue {
         console.debug(`[moderok] Flushing batch of ${batch.length} event(s)…`);
       }
 
+      this.inFlight = batch.length;
       const result = await sendPayload(
         this.endpoint,
         { appKey: this.appKey, events: batch, sentAt: Date.now() },
         this.debug,
       );
+      this.inFlight = 0;
 
       if (result.success) {
         if (this.debug) {
@@ -158,9 +177,6 @@ export class EventQueue {
       }
 
       this.queue = this.queue.slice(batch.length);
-      if (this.debug) {
-        console.warn("[moderok] Dropped batch.", result.status);
-      }
       await this.persistQueue(capForPersistence(this.queue));
     }
   }
