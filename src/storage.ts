@@ -10,7 +10,7 @@ export interface StoredIdentity {
   lastPingDate?: string;
 }
 
-function hasStorageArea(): boolean {
+export function hasStorageArea(): boolean {
   return typeof chrome !== "undefined" && !!chrome.storage?.local;
 }
 

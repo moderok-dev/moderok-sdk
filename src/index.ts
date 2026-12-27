@@ -4,7 +4,7 @@ import { createUuid, ensureUserId } from "./identity";
 import { registerOnInstalled } from "./lifecycle";
 import { sanitizeProperties } from "./properties";
 import { EventQueue } from "./queue";
-import { loadIdentityFromSync, loadState, saveIdentityToSync, saveState } from "./storage";
+import { hasStorageArea, loadIdentityFromSync, loadState, saveIdentityToSync, saveState } from "./storage";
 import type { EventProperties, InitConfig, ModEvent, PersistedState, ResolvedConfig } from "./types";
 
 const DEFAULT_ENDPOINT = "https://api.moderok.dev/v1/events";
@@ -119,6 +119,19 @@ class ModerokClient {
     );
 
     this.queue.start();
+
+    // A popup can close a moment after a click, long before the next flush.
+    if (typeof document !== "undefined") {
+      addEventListener("pagehide", () => {
+        this.flushDrafts();
+        this.queue?.flushOnExit();
+      });
+    }
+
+    if (!hasStorageArea()) {
+      console.warn('[moderok] No "storage" permission: every restart counts as a new user.');
+    }
+
     void this.bootstrap();
   }
 
@@ -133,13 +146,10 @@ class ModerokClient {
 
       if (!this.autoInitAttempted) {
         this.autoInitAttempted = true;
-        debugLog(false, "debug", `track("${name}") called before init() — attempting auto-init from stored config.`);
         void this.autoInit();
       }
       return;
     }
-
-    debugLog(this.config.debug, "debug", `track("${name}")`);
 
     const draft: DraftEvent = {
       id: createUuid(),
@@ -149,7 +159,6 @@ class ModerokClient {
     };
 
     if (!this.bootstrapped || !this.queue) {
-      debugLog(this.config.debug, "debug", `  ↳ Buffered as draft (bootstrap not complete yet).`);
       this.drafts.push(draft);
       return;
     }
@@ -217,10 +226,7 @@ class ModerokClient {
   private async bootstrap(): Promise<void> {
     if (!this.config || !this.queue) return;
 
-    debugLog(this.config.debug, "debug", "Bootstrap starting…");
-
     this.state = await loadState();
-    debugLog(this.config.debug, "debug", `  ↳ Loaded state from chrome.storage.local.`);
 
     // If local has no userId (e.g. fresh install OR ephemeral Chromebook profile
     // wipe), try to recover it from chrome.storage.sync. When Chrome Sync is
@@ -236,7 +242,6 @@ class ModerokClient {
           lastPingDate: this.state.lastPingDate ?? synced.lastPingDate,
         };
         recoveredFromSync = true;
-        debugLog(this.config.debug, "debug", `  ↳ Recovered userId from chrome.storage.sync.`);
       }
     }
 
@@ -246,13 +251,12 @@ class ModerokClient {
     debugLog(
       this.config.debug,
       "debug",
-      `  ↳ User ID: ${this.userId} (${
+      `User ID: ${this.userId} (${
         identity.isNew ? "new" : recoveredFromSync ? "recovered" : "existing"
       })`,
     );
 
     this.context = collectContext();
-    debugLog(this.config.debug, "debug", `  ↳ Context: ${this.context.browser} ${this.context.browserVersion}, ${this.context.os}, source=${this.context.source}`);
     this.queue.recover(this.state.pendingEvents ?? []);
 
     if (identity.isNew) {
@@ -272,7 +276,6 @@ class ModerokClient {
     }
 
     this.bootstrapped = true;
-    debugLog(this.config.debug, "debug", "Bootstrap complete.");
 
     if (this.pendingLifecycle) {
       this.handleLifecycle(this.pendingLifecycle);
